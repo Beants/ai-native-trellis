@@ -43,6 +43,7 @@ Before writing backend code, read the relevant guidelines based on your task:
 - Adding a platform → [platform-integration.md](./platform-integration.md)
 - Modifying `init.ts` flow (new triggers, dispatch branches, bootstrap/joiner) → [platform-integration.md "Bootstrap & Joiner Task Auto-Generation"](./platform-integration.md) — two-point wiring + `.developer` signal
 - Script work → [script-conventions.md](./script-conventions.md)
+- Writing/editing a Node `.mjs` script with an ESM entry guard or path-based self-exclusion → [quality-guidelines.md "Node ESM Entry-Guard & Path Comparisons on macOS Symlinked Tmp Dirs"](./quality-guidelines.md) (macOS `/tmp`→`/private/tmp` symlink silently breaks naive `import.meta.url` compares)
 - Migration system → [migrations.md](./migrations.md)
 - Cutting a release / cross-branch submodule coordination / manifest continuity / npm publishing → [release-process.md](./release-process.md)
 - Editing `packages/core/**`, moving reusable CLI logic into core, or changing CLI imports from `@mindfoldhq/trellis-core` → [trellis-core-sdk.md](./trellis-core-sdk.md)

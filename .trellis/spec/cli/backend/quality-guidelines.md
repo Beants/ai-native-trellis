@@ -1063,6 +1063,104 @@ If any answer is "no", the dep doesn't ship.
 
 ---
 
+## Node ESM Entry-Guard & Path Comparisons on macOS Symlinked Tmp Dirs
+
+**Trigger**: Writing a Node ESM script that (a) guards `main()` behind an
+"am I the entry point?" check, or (b) excludes its own file from a tree scan
+by comparing paths. This applies to every `.mjs` script under
+`marketplace/scripts/`, `.trellis/scripts/`, and any Node bin.
+
+### Common Mistake: Silent no-op when invoked from `/tmp` or `/var`
+
+On macOS the system temp dirs are symlinked: `/tmp` → `/private/tmp`,
+`/var` → `/private/var`. Node's `import.meta.url` reflects the **real
+(symlink-resolved)** module path, but `process.argv[1]` is the **literal**
+path passed on the command line. A naive string comparison fails, `main()`
+never runs, and the script exits 0 with **no output and no error**.
+
+#### Wrong
+
+```javascript
+// Entry guard — silently fails when run from a symlinked path
+if (import.meta.url === `file://${process.argv[1]}`) {
+  process.exitCode = main();
+}
+// `node /tmp/my-script.mjs` → import.meta.url is file:///private/tmp/...
+// but `file://${process.argv[1]}` is file:///tmp/...  → never equal → no-op
+```
+
+```javascript
+// Self-exclusion by computed relative path — diverges under symlink mismatch
+const SELF_RELATIVE = path.relative(marketplaceRoot, scriptPath);
+// When root came from argv (e.g. /var/folders/...) but scriptPath resolved
+// through import.meta.url (/private/var/...), relative() yields a
+// "../../../private/var/..." string that never matches the file's in-tree
+// relative path → the script scans and flags ITSELF.
+```
+
+#### Correct
+
+```javascript
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// Canonicalize BOTH sides with realpathSync before comparing. This resolves
+// symlinks identically regardless of how each path was obtained.
+const isEntryPoint =
+  fs.realpathSync(fileURLToPath(import.meta.url)) ===
+  fs.realpathSync(process.argv[1]);
+if (isEntryPoint) {
+  process.exitCode = main();
+}
+```
+
+```javascript
+// Self-exclusion: key on a canonical relative-path constant (the file's
+// conventional location within any tree), NOT on a computed absolute-relative
+// pair that depends on symlink resolution matching.
+const SELF_RELATIVE = "scripts/check-public-ready.mjs"; // always this path
+// ...during scan:
+if (posixRel === SELF_RELATIVE) continue; // works in source AND staging copy
+```
+
+### Why
+
+The failure mode is the worst kind: **exit 0, no output, no error**. There is
+no signal that the script didn't run. A CI gate that depends on the script's
+exit code passes vacuously; a human scanning logs sees nothing wrong. This
+makes it through local testing (developer machines often invoke from
+non-symlinked project dirs like `/Users/...`) and only breaks in CI staging,
+`mktemp` directories, or `/tmp`-based clone tests.
+
+### Validation & Error Matrix
+
+| Invocation | Naive guard | realpathSync guard |
+|---|---|---|
+| `node /Users/x/script.mjs` (no symlink) | runs | runs |
+| `node /tmp/script.mjs` (macOS) | **silent no-op** | runs |
+| `node script.mjs` (cwd-relative) | runs (both relative) | runs |
+| invoked via `spawnSync({cwd})` with relative path | varies by Node version | runs |
+
+### Tests Required
+
+Any ESM script with an entry guard must have a test that invokes it from a
+symlinked temp path (e.g. `/tmp/...`) and asserts non-empty stdout / expected
+exit behavior — not just invocation from the project directory.
+
+### Case Study (2026-07-13): marketplace publish pipeline
+
+`check-public-ready.mjs` passed all source-tree tests but produced **no
+output** when `publish-public.mjs` ran the staging copy from a `/var/folders`
+mktemp dir, and again when the post-push clone test ran it from `/tmp`. Both
+were the same root cause: `import.meta.url === \`file://${process.argv[1]}\``
+mismatched under macOS symlinks. The self-exclusion sibling bug
+(`path.relative(root, scriptPath)`) let the staging copy flag its own
+forbidden-string documentation. Fixed by switching both to `realpathSync` /
+canonical-relative-path patterns in `marketplace/scripts/check-public-ready.mjs`
+and `publish-public.mjs`.
+
+---
+
 ## DO / DON'T
 
 ### DO
