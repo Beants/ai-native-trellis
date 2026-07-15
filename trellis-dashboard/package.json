@@ -1,0 +1,21 @@
+{
+  "name": "trellis-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "start": "concurrently -c blue,green -n server,web \"pnpm --filter @trellis-dashboard/server dev\" \"pnpm --filter @trellis-dashboard/web dev\"",
+    "dev": "pnpm start",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint",
+    "test": "pnpm -r test",
+    "test:coverage": "pnpm -r test:coverage",
+    "test:e2e": "pnpm --filter @trellis-dashboard/e2e test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "oxlint": "^1.73.0"
+  }
+}

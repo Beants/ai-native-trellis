@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "tdd",
+      "type": "workflow",
+      "name": "TDD Workflow",
+      "path": "workflows/tdd/workflow.md"
+    },
+    {
+      "id": "ai-native-harness-dev",
+      "type": "workflow",
+      "name": "AI Native Harness Dev",
+      "path": "workflows/ai-native-harness-dev/workflow.md",
+      "manifest": "workflows/ai-native-harness-dev/manifest.json"
+    },
+    {
+      "id": "electron-fullstack",
+      "type": "spec",
+      "name": "Electron",
+      "path": "specs/electron-fullstack"
+    }
+  ]
+}

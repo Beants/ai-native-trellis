@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "assets": [
+    { "path": "scripts/gate.py", "executable": true },
+    { "path": "README.md" }
+  ]
+}

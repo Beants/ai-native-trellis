@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "perf-project",
+      "name": "perf-project",
+      "path": "./fixtures/perf-project",
+      "hidden": false
+    }
+  ],
+  "multica": { "workspacesRoot": "/tmp/non-existent-multica" },
+  "refresh": { "autoRefresh": false, "intervalSeconds": 60 },
+  "hiddenWorktrees": []
+}

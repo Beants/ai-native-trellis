@@ -1,0 +1,10 @@
+node_modules
+dist
+.turbo
+coverage
+*.log
+.DS_Store
+.env.local
+.trellis-dashboard
+test-results
+playwright-report

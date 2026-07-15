@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "seed-project",
+      "name": "seed-project",
+      "path": "/Users/xu/Documents/Projects/AINativeDevProcess/trellis-dashboard/server/test/fixtures/seed-project",
+      "hidden": false
+    },
+    {
+      "id": "perf-project",
+      "name": "perf-project",
+      "path": "/Users/xu/Documents/Projects/AINativeDevProcess/trellis-dashboard/e2e/fixtures/perf-project",
+      "hidden": false
+    }
+  ],
+  "multica": { "workspacesRoot": "/tmp/non-existent-multica" },
+  "refresh": { "autoRefresh": false, "intervalSeconds": 60 },
+  "hiddenWorktrees": []
+}
