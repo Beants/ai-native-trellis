@@ -24,6 +24,8 @@ export const RefreshConfigSchema = z.object({
 export const MarketplaceConfigSchema = z.object({
   source: z.string().default('gh:mindfold-ai/marketplace'),
   localPath: z.string().optional(),
+  /** HTTP proxy for github raw + npm registry fetch (e.g. http://localhost:7890). GitLab uses glab, ignores this. */
+  proxy: z.string().optional(),
 });
 
 export const ConfigSchema = z.object({
@@ -303,6 +305,10 @@ export interface CustomWorkflowStatus {
   upstreamReachable: boolean;
   driftFiles: FileDrift[];
   driftCount: number;
+  /** Upstream provider resolved from the project's registry source. */
+  sourceProvider?: 'github' | 'gitlab';
+  /** Self-hosted gitlab host (undefined for github). */
+  sourceHost?: string;
 }
 
 export type WorkflowOverallStatus =

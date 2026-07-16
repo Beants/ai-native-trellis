@@ -93,6 +93,12 @@ export function WorkflowVersionPanel({ projectId }: { projectId: string }) {
           <div className="text-xs text-neutral-400">
             <span className="font-mono">{s.workflow.id}</span>
             <span className="ml-2">{s.workflow.source}</span>
+            {s.workflow.sourceProvider && (
+              <span className="ml-2">
+                {s.workflow.sourceProvider}
+                {s.workflow.sourceHost ? ` · ${s.workflow.sourceHost}` : ''}
+              </span>
+            )}
             {!s.workflow.upstreamReachable && s.workflow.id !== 'native' && (
               <span className="ml-2 text-amber-500">上游不可达</span>
             )}

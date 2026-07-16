@@ -11,34 +11,89 @@
  * blocking other detection (see scanner/workflow-version.ts).
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { normalize as posixNormalize, isAbsolute as posixIsAbsolute } from 'node:path/posix';
 import { join as osJoin } from 'node:path';
 import { logger } from '../lib/logger.js';
 import type { MarketplaceConfig } from '../schemas/types.js';
 
+const execFileAsync = promisify(execFile);
+
 const FETCH_TIMEOUT_MS = 5_000;
+const GLAB_TIMEOUT_MS = 15_000;
 
 interface ParsedSource {
+  provider: 'github' | 'gitlab';
+  /** GitLab self-hosted host (undefined for github, which uses raw.githubusercontent.com). */
+  host?: string;
+  /** github owner or gitlab group/subgroup path. */
   owner: string;
   repo: string;
   ref: string;
   rawBase: string;
 }
 
-/** Parse a marketplace source into GitHub raw-URL components (gh: or github.com URL). */
+/** Extract an explicit ref from a URL: `#ref` or `/tree/<ref>`. */
+function extractRef(source: string): string | null {
+  const hash = source.match(/#([^/?#]+)$/);
+  if (hash && hash[1]) return hash[1];
+  const tree = source.match(/\/tree\/([^/?#]+)/);
+  if (tree && tree[1]) return tree[1];
+  return null;
+}
+
+function githubSource(owner: string, repo: string, ref: string): ParsedSource {
+  return {
+    provider: 'github',
+    owner,
+    repo,
+    ref,
+    rawBase: `https://raw.githubusercontent.com/${owner}/${repo}/${ref}`,
+  };
+}
+
+function gitlabSource(host: string, owner: string, repo: string, ref: string): ParsedSource {
+  return {
+    provider: 'gitlab',
+    host,
+    owner,
+    repo,
+    ref,
+    rawBase: `https://${host}/${owner}/${repo}/-/raw/${ref}`,
+  };
+}
+
+/**
+ * Parse a marketplace source into components. Supports:
+ * - `gh:owner/repo[#ref]` → github
+ * - `https://github.com/owner/repo[/tree/ref]` → github
+ * - `gitlab:owner/repo[#ref]` → gitlab.com
+ * - `https://<host>/owner/repo[.git]` (host ≠ github.com) → self-hosted gitlab
+ */
 export function parseMarketplaceSource(source: string): ParsedSource {
   const ghMatch = source.match(/^gh:([^/\s]+)\/([^/#\s]+?)(?:\.git)?(?:#(.+))?$/);
-  const urlMatch = source.match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s?#]+)/);
-  const m = ghMatch ?? urlMatch;
-  if (!m || !m[1] || !m[2]) {
-    throw new Error(
-      `Unsupported marketplace source "${source}". Expected gh:owner/repo or a github.com URL.`,
-    );
+  if (ghMatch && ghMatch[1] && ghMatch[2]) {
+    return githubSource(ghMatch[1], ghMatch[2], ghMatch[3] ?? 'main');
   }
-  const owner = m[1];
-  const repo = m[2];
-  const ref = ghMatch?.[3] ?? 'main';
-  return { owner, repo, ref, rawBase: `https://raw.githubusercontent.com/${owner}/${repo}/${ref}` };
+  const gitlabMatch = source.match(/^gitlab:([^/\s]+)\/([^/#\s]+?)(?:\.git)?(?:#(.+))?$/);
+  if (gitlabMatch && gitlabMatch[1] && gitlabMatch[2]) {
+    return gitlabSource('gitlab.com', gitlabMatch[1], gitlabMatch[2], gitlabMatch[3] ?? 'main');
+  }
+  const urlMatch = source.match(/^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s?#]+)/);
+  if (urlMatch && urlMatch[1] && urlMatch[2] && urlMatch[3]) {
+    const host = urlMatch[1];
+    const owner = urlMatch[2];
+    const repo = urlMatch[3].replace(/\.git$/, '');
+    const ref = extractRef(source) ?? 'main';
+    if (host === 'github.com' || host === 'www.github.com') {
+      return githubSource(owner, repo, ref);
+    }
+    return gitlabSource(host, owner, repo, ref);
+  }
+  throw new Error(
+    `Unsupported marketplace source "${source}". Expected gh:owner/repo, gitlab:owner/repo, or an https URL.`,
+  );
 }
 
 export interface WorkflowManifestAsset {
@@ -76,15 +131,70 @@ function localRootOrNull(mp: MarketplaceConfig): string | null {
   return existsSync(mp.localPath) ? mp.localPath : null;
 }
 
-async function fetchText(url: string): Promise<string | null> {
+async function fetchText(url: string, proxy?: string): Promise<string | null> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const init: RequestInit & { dispatcher?: unknown } = {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    };
+    if (proxy) init.dispatcher = await getProxyAgent(proxy);
+    const res = await fetch(url, init);
     if (!res.ok) return null;
     return await res.text();
   } catch (err) {
     logger.debug({ url, err }, 'marketplace upstream fetch failed');
     return null;
   }
+}
+
+const proxyAgentCache = new Map<string, unknown>();
+async function getProxyAgent(proxy: string): Promise<unknown> {
+  let agent = proxyAgentCache.get(proxy);
+  if (!agent) {
+    const { ProxyAgent } = await import('undici');
+    agent = new ProxyAgent(proxy);
+    proxyAgentCache.set(proxy, agent);
+  }
+  return agent;
+}
+
+/**
+ * Read a file from a private self-hosted GitLab via `glab api`, reusing the
+ * host's local glab auth (no token stored in dashboard). Returns null on any
+ * failure (glab missing / not authed / file absent / timeout).
+ */
+export async function glabApiRaw(
+  host: string,
+  owner: string,
+  repo: string,
+  filePath: string,
+  ref: string,
+): Promise<string | null> {
+  // :id = url-encoded "owner/repo"; :filepath = url-encoded (slashes -> %2F)
+  const projectId = encodeURIComponent(`${owner}/${repo}`);
+  const encPath = encodeURIComponent(filePath);
+  const apiPath = `projects/${projectId}/repository/files/${encPath}/raw?ref=${encodeURIComponent(ref)}`;
+  try {
+    const { stdout } = await execFileAsync('glab', ['api', '--hostname', host, apiPath], {
+      timeout: GLAB_TIMEOUT_MS,
+      maxBuffer: 5 * 1024 * 1024,
+    });
+    return stdout;
+  } catch (err) {
+    logger.debug({ host, apiPath, err }, 'glab api fetch failed');
+    return null;
+  }
+}
+
+/**
+ * Fetch an upstream file by provider: github → raw fetch (via proxy if set);
+ * gitlab → glab api (reuses local auth). Callers handle localPath first.
+ */
+async function fetchUpstreamText(mp: MarketplaceConfig, filePath: string): Promise<string | null> {
+  const resolved = parseMarketplaceSource(mp.source);
+  if (resolved.provider === 'gitlab' && resolved.host) {
+    return glabApiRaw(resolved.host, resolved.owner, resolved.repo, filePath, resolved.ref);
+  }
+  return fetchText(`${resolved.rawBase}/${filePath}`, mp.proxy);
 }
 
 /**
@@ -111,8 +221,7 @@ export async function resolveUpstreamFile(
     }
   }
 
-  const { rawBase } = parseMarketplaceSource(mp.source);
-  return fetchText(`${rawBase}/workflows/${workflowId}/${safe}`);
+  return fetchUpstreamText(mp, `workflows/${workflowId}/${safe}`);
 }
 
 /** List marketplace workflow template entries (type === 'workflow'). */
@@ -133,8 +242,7 @@ export async function listWorkflowTemplates(
     }
   }
   if (raw === null) {
-    const { rawBase } = parseMarketplaceSource(mp.source);
-    raw = await fetchText(`${rawBase}/index.json`);
+    raw = await fetchUpstreamText(mp, 'index.json');
   }
   if (raw === null) return [];
 

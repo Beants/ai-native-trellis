@@ -68,7 +68,9 @@ Project Detail 的「Workflow」tab 检测两层版本状态：
 
 结果有 10 分钟内存缓存，点「强制刷新」绕过。Overview 卡片显示聚合状态角标（最新／改／漂移／旧／?）。
 
-上游源在 **Settings → Marketplace** 配置：本地路径优先（快、离线），留空则回退远程 `raw.githubusercontent.com/mindfold-ai/marketplace`。本项目可填 `marketplace/` submodule 路径实现零网络检测。
+**上游源（自动 per-project）**：每个项目 `.trellis/config.yaml` 的 `registry.spec.source` 决定它的上游——指向 gitlab（如公司 `gitlab-cloud.hisense.com/.../trellis-marketplace`）则走 **glab api**（复用本机 glab 认证读私有仓库，不存 token），指向 github 则走 raw fetch。读不到 registry 时回退全局默认。
+
+**Settings → Marketplace**：可配全局默认源、本地路径（优先本地、零网络）、以及**代理**（仅 github raw 与 npm registry 用，如 `http://localhost:7890`；gitlab 走 glab，不受代理影响）。
 
 ## 跨项目知识检索
 

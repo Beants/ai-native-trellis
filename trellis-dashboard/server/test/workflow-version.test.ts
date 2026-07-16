@@ -9,8 +9,14 @@ import {
   detectCoreRuntime,
   detectCustomWorkflow,
   computeWorkflowVersion,
+  fetchLatestNpmVersion,
 } from '../src/scanner/workflow-version.js';
 import type { MarketplaceConfig } from '../src/schemas/types.js';
+
+// Mock undici's ProxyAgent so the npm proxy path can be exercised without a
+// real proxy. Only constructed when `proxy` is passed.
+const proxyAgentMock = vi.fn().mockImplementation((uri: string) => ({ uri }));
+vi.mock('undici', () => ({ ProxyAgent: proxyAgentMock }));
 
 const FIXTURE_MARKETPLACE = join(import.meta.dirname, 'fixtures', 'marketplace');
 const localMp: MarketplaceConfig = {
@@ -27,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(project, { recursive: true, force: true });
   vi.restoreAllMocks();
+  proxyAgentMock.mockClear();
 });
 
 function writeVersion(v: string): void {
@@ -166,6 +173,35 @@ describe('detectCoreRuntime', () => {
 
     expect(r.versionStatus).toBe('latest');
   });
+
+  it('passes the configured proxy to the npm fetch (A1 uses proxy too)', async () => {
+    writeVersion('0.6.6');
+    writeBaseline({});
+    mockNpm('0.7.0');
+
+    await detectCoreRuntime(project, 'http://localhost:7890');
+
+    expect(proxyAgentMock).toHaveBeenCalledWith('http://localhost:7890');
+    const init = (vi.mocked(globalThis.fetch).mock.calls[0]?.[1] ?? {}) as { dispatcher?: unknown };
+    expect(init.dispatcher).toBeDefined();
+  });
+});
+
+describe('fetchLatestNpmVersion', () => {
+  it('returns the latest version without a proxy', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ version: '1.2.3' }), { status: 200 }),
+    );
+    const v = await fetchLatestNpmVersion();
+    expect(v).toBe('1.2.3');
+    expect(proxyAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('returns null on fetch failure (degrades, never throws)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network'));
+    const v = await fetchLatestNpmVersion();
+    expect(v).toBeNull();
+  });
 });
 
 describe('detectCustomWorkflow', () => {
@@ -280,7 +316,7 @@ describe('computeWorkflowVersion', () => {
     writeBaseline({});
     mockNpm('0.6.6');
 
-    const s = await computeWorkflowVersion(project, { source: 'gitlab:bad/format' }, 'p1');
+    const s = await computeWorkflowVersion(project, { source: 'bitbucket:foo/bar' }, 'p1');
 
     expect(s.core.localVersion).toBe('0.6.6'); // A1 survived
     expect(s.core.versionStatus).toBe('latest');

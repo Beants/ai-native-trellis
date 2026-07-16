@@ -259,6 +259,8 @@ export interface ChannelInfo {
 export interface MarketplaceConfig {
   source: string;
   localPath?: string;
+  /** HTTP proxy for github raw + npm (e.g. http://localhost:7890). GitLab uses glab. */
+  proxy?: string;
 }
 
 export type FileDriftStatus =
@@ -287,6 +289,8 @@ export interface CustomWorkflowStatus {
   upstreamReachable: boolean;
   driftFiles: FileDrift[];
   driftCount: number;
+  sourceProvider?: 'github' | 'gitlab';
+  sourceHost?: string;
 }
 
 export type WorkflowOverallStatus =

@@ -27,7 +27,8 @@ import type {
   WorkflowOverallStatus,
   WorkflowVersionStatus,
 } from '../schemas/types.js';
-import { listWorkflowTemplates, readManifest, resolveUpstreamFile } from './marketplace-source.js';
+import { listWorkflowTemplates, parseMarketplaceSource, readManifest, resolveUpstreamFile } from './marketplace-source.js';
+import { readRegistrySource } from './registry-source.js';
 
 /** Trellis CLI npm package — used to look up the latest published version. */
 export const TRELLIS_NPM_PACKAGE = '@mindfoldhq/trellis';
@@ -109,10 +110,18 @@ function computeVersionStatus(local: string | null, latest: string | null): Core
 /** Fetch the latest published version from npm; null on any failure. */
 export async function fetchLatestNpmVersion(
   packageName: string = TRELLIS_NPM_PACKAGE,
+  proxy?: string,
 ): Promise<string | null> {
   try {
     const url = `https://registry.npmjs.org/${packageName}/latest`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(NPM_FETCH_TIMEOUT_MS) });
+    const init: RequestInit & { dispatcher?: unknown } = {
+      signal: AbortSignal.timeout(NPM_FETCH_TIMEOUT_MS),
+    };
+    if (proxy) {
+      const { ProxyAgent } = await import('undici');
+      init.dispatcher = new ProxyAgent(proxy);
+    }
+    const res = await fetch(url, init);
     if (!res.ok) return null;
     const data = (await res.json()) as { version?: string };
     return typeof data.version === 'string' ? data.version : null;
@@ -131,7 +140,7 @@ export async function fetchLatestNpmVersion(
  * payload focused. `modifiedCount` counts user-modified files only (not
  * deletions).
  */
-export async function detectCoreRuntime(projectPath: string): Promise<CoreRuntimeStatus> {
+export async function detectCoreRuntime(projectPath: string, proxy?: string): Promise<CoreRuntimeStatus> {
   const versionPath = join(projectPath, '.trellis', '.version');
   let localVersion: string | null = null;
   if (existsSync(versionPath)) {
@@ -167,7 +176,7 @@ export async function detectCoreRuntime(projectPath: string): Promise<CoreRuntim
     // unmodified files are intentionally omitted from the result.
   }
 
-  const latestVersion = await fetchLatestNpmVersion();
+  const latestVersion = await fetchLatestNpmVersion(TRELLIS_NPM_PACKAGE, proxy);
   const versionStatus = computeVersionStatus(localVersion, latestVersion);
 
   return {
@@ -210,7 +219,7 @@ function hashFile(fullPath: string): string {
  */
 export async function detectCustomWorkflow(
   projectPath: string,
-  mp: MarketplaceConfig,
+  globalMp: MarketplaceConfig,
 ): Promise<CustomWorkflowStatus> {
   const baseline = loadBaselineHashes(projectPath);
 
@@ -224,6 +233,23 @@ export async function detectCustomWorkflow(
       driftFiles: [],
       driftCount: 0,
     };
+  }
+
+  // Per-project source: prefer registry.spec.source from the project's config,
+  // fall back to the dashboard global marketplace config.
+  const projSource = readRegistrySource(projectPath);
+  const mp: MarketplaceConfig = projSource
+    ? { source: projSource, localPath: globalMp.localPath, proxy: globalMp.proxy }
+    : globalMp;
+
+  let sourceProvider: 'github' | 'gitlab' | undefined;
+  let sourceHost: string | undefined;
+  try {
+    const r = parseMarketplaceSource(mp.source);
+    sourceProvider = r.provider;
+    sourceHost = r.host;
+  } catch {
+    // malformed source — proceed; upstream will be unreachable.
   }
 
   const entries = await listWorkflowTemplates(mp);
@@ -256,6 +282,8 @@ export async function detectCustomWorkflow(
       upstreamReachable: entries.length > 0,
       driftFiles: [],
       driftCount: 0,
+      sourceProvider,
+      sourceHost,
     };
   }
 
@@ -309,6 +337,8 @@ export async function detectCustomWorkflow(
     upstreamReachable,
     driftFiles,
     driftCount: driftFiles.length,
+    sourceProvider,
+    sourceHost,
   };
 }
 
@@ -333,7 +363,7 @@ export async function computeWorkflowVersion(
   projectId: string,
 ): Promise<WorkflowVersionStatus> {
   const [coreSettled, workflowSettled] = await Promise.allSettled([
-    detectCoreRuntime(projectPath),
+    detectCoreRuntime(projectPath, mp.proxy),
     detectCustomWorkflow(projectPath, mp),
   ]);
 

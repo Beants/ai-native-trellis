@@ -156,6 +156,9 @@ function MarketplaceSection({ config, onChange, onSave }: { config: Config; onCh
       <label className="block text-sm"><span className="text-neutral-400">本地路径（可选）</span>
         <Input value={mp.localPath ?? ''} onChange={(e) => onChange({ ...config, marketplace: { ...mp, localPath: e.target.value || undefined } })} placeholder="/path/to/marketplace" className="w-full mt-1" data-testid="marketplace-local-path" />
       </label>
+      <label className="block text-sm"><span className="text-neutral-400">代理（仅 github/npm，如 http://localhost:7890）</span>
+        <Input value={mp.proxy ?? ''} onChange={(e) => onChange({ ...config, marketplace: { ...mp, proxy: e.target.value || undefined } })} placeholder="http://localhost:7890" className="w-full mt-1" data-testid="marketplace-proxy" />
+      </label>
     </Card>
   );
 }
