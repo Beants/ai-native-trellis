@@ -74,3 +74,37 @@ Took the marketplace from internal-GitLab-only to a live public repo at https://
 ### Next Steps
 
 - None - task complete
+
+
+## Session 3: Dashboard: marketplace 多源（github+gitlab）+ 代理
+
+**Date**: 2026-07-16
+**Task**: Dashboard: marketplace 多源（github+gitlab）+ 代理
+**Package**: cli
+**Branch**: `feat/ai-native-distribution`
+
+### Summary
+
+扩展 dashboard workflow 检测上游源：per-project（从项目 .trellis/config.yaml registry.spec.source 读源，读不到回退全局）；gitlab 走 glab api（复用本机 glab 认证读私有仓库、不存 token），github 走 raw fetch + 可配代理（undici ProxyAgent，npm 也走代理）。新增 registry-source.ts（YAML 行扫描）+ parseMarketplaceSource 支持自托管 gitlab host + fetchUpstreamText provider 分流 + glabApiRaw（execFile glab api）。CustomWorkflowStatus 加 sourceProvider/sourceHost。trellis-check 验收全绿并自补 6 个 proxy 路径测试。server 176 + web 71 测试、新模块 coverage ≥80%。端到端验证：SCPAssistant（registry→gitlab）provider=gitlab host=gitlab-cloud.hisense.com upstreamReachable=true driftCount=18（b261125f）。遗留：seed-project pre-existing embedded fixture 仍排除入库。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b261125f` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
