@@ -16,7 +16,7 @@ Usage:
     python3 task.py set-scope <dir> <scope>     # Set scope for PR title
     python3 task.py archive <task-dir>          # Archive completed task
     python3 task.py archive <task-dir> --status aborted --reason <enum>  # Archive aborted task
-    python3 task.py record-check <dir> [--passed N --failed N --skipped N] [--round] [--fuse] [--review passed|failed --issues N] [--teacher]
+    python3 task.py record-check <dir> [--passed N --failed N --skipped N] [--scope full|incremental] [--suite unit|integration|e2e|contract|lint|typecheck] [--runner <text>] [--target <path>] [--round] [--fuse] [--review passed|failed --issues N] [--teacher]
     python3 task.py list                        # List active tasks
     python3 task.py list-archive [month]        # List archived tasks
     python3 task.py add-subtask <parent-dir> <child-dir>     # Link child to parent
@@ -326,7 +326,7 @@ Usage:
   python3 task.py set-scope <dir> <scope>            Set scope for PR title
   python3 task.py archive <task-dir>                 Archive completed task
   python3 task.py archive <task-dir> --status aborted --reason <enum>  Archive aborted task
-  python3 task.py record-check <dir> [quality flags] Record quality-check results to task meta
+  python3 task.py record-check <dir> [quality flags] Record quality-check results to task meta (appends quality_checks[])
   python3 task.py add-subtask <parent> <child>       Link child task to parent
   python3 task.py remove-subtask <parent> <child>    Unlink child from parent
   python3 task.py list [--mine] [--status <status>]  List tasks
@@ -350,7 +350,7 @@ Examples:
   python3 task.py finish
   python3 task.py archive add-login
   python3 task.py archive add-login --status aborted --reason fuse_exhausted
-  python3 task.py record-check <dir> --passed 10 --failed 0 --skipped 1 --round --teacher
+  python3 task.py record-check <dir> --passed 10 --failed 0 --skipped 1 --scope incremental --suite unit --runner pytest --target packages/cli/test --round --teacher
   python3 task.py add-subtask parent-task child-task  # Link existing tasks
   python3 task.py remove-subtask parent-task child-task
   python3 task.py list                               # List all active tasks
@@ -483,6 +483,28 @@ def main() -> int:
     p_record.add_argument("--passed", type=int, default=None, help="Tests passed count")
     p_record.add_argument("--failed", type=int, default=None, help="Tests failed count")
     p_record.add_argument("--skipped", type=int, default=None, help="Tests skipped count")
+    p_record.add_argument(
+        "--scope",
+        choices=["full", "incremental"],
+        default="incremental",
+        help="Test-run scope: full=full regression | incremental=only changed-related (default: incremental)",
+    )
+    p_record.add_argument(
+        "--suite",
+        choices=["unit", "integration", "e2e", "contract", "lint", "typecheck"],
+        default="unit",
+        help="Test suite type (default: unit)",
+    )
+    p_record.add_argument(
+        "--runner",
+        default=None,
+        help="Test runner, e.g. pytest / vitest / playwright / pnpm typecheck (omitted if unset)",
+    )
+    p_record.add_argument(
+        "--target",
+        default=None,
+        help="Incremental run scope, e.g. packages/cli/test (suggested when scope=incremental; omitted if unset)",
+    )
     p_record.add_argument(
         "--round",
         action="store_true",

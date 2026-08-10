@@ -633,7 +633,8 @@ def cmd_record_check(args: argparse.Namespace) -> int:
 
     Each flag maps to a telemetry field (see docs/telemetry-contract.md §3.2):
 
-    - ``--passed/--failed/--skipped`` overwrite ``meta.tests`` (latest round)
+    - ``--passed/--failed/--skipped`` append a record to ``meta.quality_checks``
+      (per-run, tagged with ``--scope``/``--suite``/``--runner``/``--target``)
     - ``--round`` increments ``meta.fix_rounds``
     - ``--fuse`` sets ``meta.fuse_count`` to the current ``fix_rounds``
     - ``--review passed|failed`` writes ``meta.review`` (--issues optional)
@@ -662,18 +663,32 @@ def cmd_record_check(args: argparse.Namespace) -> int:
 
     changed = False
 
-    # tests: overwrite with latest round when any count is provided
-    has_tests = (
+    # quality_checks: append a per-run record when any count is provided.
+    # Contract §3.2 — test counts are per-run attributes, not task attributes,
+    # so we append instead of overwriting (keeps the full quality history).
+    has_counts = (
         args.passed is not None
         or args.failed is not None
         or args.skipped is not None
     )
-    if has_tests:
-        meta["tests"] = {
+    if has_counts:
+        record = {
+            "ts": iso_now(),
+            "scope": args.scope,
+            "suite": args.suite,
             "passed": args.passed if args.passed is not None else 0,
             "failed": args.failed if args.failed is not None else 0,
             "skipped": args.skipped if args.skipped is not None else 0,
         }
+        if args.runner:
+            record["runner"] = args.runner
+        if args.target:
+            record["target"] = args.target
+        checks = meta.get("quality_checks")
+        if not isinstance(checks, list):
+            checks = []
+        checks.append(record)
+        meta["quality_checks"] = checks
         changed = True
 
     # fix_rounds: increment on each quality-check -> re-fix loop
