@@ -31,7 +31,7 @@ from .config import (
     validate_package,
 )
 from .git import run_git
-from .io import read_json, write_json
+from .io import read_json, write_json, iso_now
 from .log import Colors, colored
 from .paths import (
     DIR_ARCHIVE,
@@ -464,8 +464,25 @@ def cmd_archive(args: argparse.Namespace) -> int:
     if task_json_path.is_file():
         data = read_json(task_json_path)
         if data:
-            data["status"] = "completed"
-            data["completedAt"] = today
+            final_status = getattr(args, "status", None) or "completed"
+            if final_status == "aborted":
+                reason = getattr(args, "reason", None)
+                if not reason:
+                    print(
+                        colored(
+                            "Error: --reason is required with --status aborted",
+                            Colors.RED,
+                        ),
+                        file=sys.stderr,
+                    )
+                    return 1
+                data["status"] = "aborted"
+                data["abortedAt"] = iso_now()
+                data["abortedReason"] = reason
+            else:
+                data["status"] = "completed"
+                data["completedAt"] = today
+                data["completedAtIso"] = iso_now()
             write_json(task_json_path, data)
 
             # Handle subtask relationships on archive.
@@ -605,6 +622,106 @@ def _auto_commit_archive(
     else:
         print(f"[WARN] Auto-commit failed: {err.strip()}", file=sys.stderr)
         return not source_was_tracked
+
+
+# =============================================================================
+# Command: record-check (telemetry quality records)
+# =============================================================================
+
+def cmd_record_check(args: argparse.Namespace) -> int:
+    """Record quality-check results into the task's ``meta`` subobject.
+
+    Each flag maps to a telemetry field (see docs/telemetry-contract.md §3.2):
+
+    - ``--passed/--failed/--skipped`` overwrite ``meta.tests`` (latest round)
+    - ``--round`` increments ``meta.fix_rounds``
+    - ``--fuse`` sets ``meta.fuse_count`` to the current ``fix_rounds``
+    - ``--review passed|failed`` writes ``meta.review`` (--issues optional)
+    - ``--teacher`` increments ``meta.teacher_consultations``
+    """
+    repo_root = get_repo_root()
+    target_dir = resolve_task_dir(args.dir, repo_root)
+
+    if not target_dir.is_dir():
+        print(colored(f"Error: Task not found: {args.dir}", Colors.RED), file=sys.stderr)
+        return 1
+
+    task_json = target_dir / FILE_TASK_JSON
+    if not task_json.is_file():
+        print(colored(f"Error: task.json not found at {target_dir}", Colors.RED), file=sys.stderr)
+        return 1
+
+    data = read_json(task_json)
+    if data is None:
+        print(colored("Error: Failed to read task.json", Colors.RED), file=sys.stderr)
+        return 1
+
+    meta = data.get("meta")
+    if not isinstance(meta, dict):
+        meta = {}
+
+    changed = False
+
+    # tests: overwrite with latest round when any count is provided
+    has_tests = (
+        args.passed is not None
+        or args.failed is not None
+        or args.skipped is not None
+    )
+    if has_tests:
+        meta["tests"] = {
+            "passed": args.passed if args.passed is not None else 0,
+            "failed": args.failed if args.failed is not None else 0,
+            "skipped": args.skipped if args.skipped is not None else 0,
+        }
+        changed = True
+
+    # fix_rounds: increment on each quality-check -> re-fix loop
+    if args.round:
+        meta["fix_rounds"] = meta.get("fix_rounds", 0) + 1
+        changed = True
+
+    # fuse_count: freeze at current fix_rounds when circuit breaker trips
+    if args.fuse:
+        meta["fuse_count"] = meta.get("fix_rounds", 0)
+        changed = True
+
+    # review: independent acceptance gate result
+    if args.review:
+        meta["review"] = {
+            "triggered": True,
+            "passed": args.review == "passed",
+            "issues_found": args.issues if args.issues is not None else 0,
+        }
+        changed = True
+
+    # teacher_consultations: multi-model role usage
+    if args.teacher:
+        meta["teacher_consultations"] = meta.get("teacher_consultations", 0) + 1
+        changed = True
+
+    if not changed:
+        print(
+            colored(
+                "No quality fields specified; pass at least one of "
+                "--passed/--failed/--skipped/--round/--fuse/--review/--teacher.",
+                Colors.YELLOW,
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    data["meta"] = meta
+    if not write_json(task_json, data):
+        print(colored("Error: Failed to write task.json", Colors.RED), file=sys.stderr)
+        return 1
+
+    print(
+        colored(f"✓ Quality records updated: {target_dir.name}", Colors.GREEN),
+        file=sys.stderr,
+    )
+    print(f"  meta: {json.dumps(meta, ensure_ascii=False)}", file=sys.stderr)
+    return 0
 
 
 # =============================================================================
