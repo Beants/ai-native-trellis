@@ -16,9 +16,9 @@ breadcrumb inside sub-agent turns, though, and hooks do not currently expose a
 stable main-vs-sub-agent identity signal. Therefore: **every `[required · once]`
 step that the workflow-walkthrough mandates for a given phase must also be
 mentioned in that phase's breadcrumb tag block, and breadcrumb text must be
-safe when read by a sub-agent.** If required steps are absent, the AI in the
-main session will silently skip them. Two production bugs (Phase 1.3 jsonl
-curation skip, Phase 3.4 commit skip) hit exactly this failure mode.
+safe when read by a sub-agent.** If required gates are absent, the AI in the
+main session will silently skip them. Prior bugs around planning gates and
+Phase 3.4 commit reminders hit exactly this failure mode.
 
 This document is the source of truth for the runtime mechanics. The user-facing
 breadcrumb body lives in `.trellis/workflow.md`; this spec covers everything
@@ -75,10 +75,13 @@ Both regexes MUST use the `\1` backreference variant — `[workflow-state:([A-Za
 4. Otherwise it reads `task.json.status` from the resolved task directory.
 5. It opens `.trellis/workflow.md` and parses every `[workflow-state:STATUS]`
    block.
-6. It looks up the current status in the parsed map. If found → emits the
+6. Codex may map `planning` / `in_progress` to `planning-inline` /
+   `in_progress-inline` based on `codex.dispatch_mode`; all other platforms
+   use the plain status.
+7. It looks up the current status in the parsed map. If found → emits the
    block body in `<workflow-state>...</workflow-state>`. If not found →
    emits the generic line `Refer to workflow.md for current step.`
-7. The output JSON has shape:
+8. The output JSON has shape:
 
    ```json
    {"hookSpecificOutput": {
@@ -107,6 +110,104 @@ Both regexes MUST use the `\1` backreference variant — `[workflow-state:([A-Za
 
 ---
 
+## OpenCode persisted-part contract
+
+### 1. Scope / Trigger
+
+This contract applies when an OpenCode `chat.message` plugin adds Trellis
+context after OpenCode has resolved the user's input parts. Unlike the Python
+hook envelope above, these JavaScript-added parts must carry their own complete
+persisted identity.
+
+### 2. Signatures
+
+- `findUserTextPart(parts) -> ordinary text part | undefined`
+- `insertSyntheticTextPart(parts, text, kind) -> persisted synthetic text part`
+- Supported `kind` values: `sessionStart` and `workflowState`
+- Required persisted fields: `id`, `sessionID`, and `messageID`
+
+### 3. Contracts
+
+- Existing user parts are ordinary when `synthetic !== true`; neither plugin
+  may mutate their text, metadata, identity, or relative order.
+- The identity source is the lexicographically earliest ordinary part with a
+  valid OpenCode `prt_...` ID plus string `sessionID` and `messageID`. This also
+  supports attachment-only turns where no ordinary text part exists.
+- Generated IDs are deterministic for the source message and kind. They sort
+  in the same order used in memory: SessionStart, workflow state, then the
+  ordinary input parts. ID-sorted database replay must therefore equal the
+  first model request order.
+- Both injected parts use `type: "text"` and `synthetic: true`. Synthetic marks
+  machine-authored UI ownership; it does not remove the text from model input.
+- Only the SessionStart part receives `metadata.trellis.sessionStart = true`.
+  History dedupe continues to detect that marker after restart or compaction.
+- The workflow-state plugin checks the skip keyword only against an ordinary
+  user text part, never against an earlier synthetic SessionStart part.
+- Plugin error handling leaves the original parts unchanged. SessionStart is
+  marked processed only after a successful insertion.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| `parts` is not an array or `text` is not a string | Throw before mutation |
+| `kind` is not `sessionStart` or `workflowState` | Throw before source lookup or mutation |
+| No ordinary part has a complete supported persisted identity | Throw; plugin logs and preserves the input parts |
+| Source ID ordinal cannot reserve both context slots | Throw instead of generating a clamped or colliding ID |
+| Generated ID already exists | Throw; never overwrite or silently reuse the existing part |
+| Plugin order is reversed | Final part order remains SessionStart, workflow state, ordinary parts |
+
+### 5. Good / Base / Bad Cases
+
+- Good: a normal text turn persists two complete synthetic parts before an
+  unchanged user text part, and ID-sorted replay is byte-for-byte equivalent to
+  the first-use order.
+- Base: an attachment-only turn uses the attachment identity, preserves the
+  file part, and still persists both machine-authored text parts.
+- Bad: `parts.unshift({ type: "text", text, synthetic: true })` looks hidden in
+  the UI but lacks the identity OpenCode needs to save and replay the part.
+
+### 6. Tests Required
+
+- Helper tests assert deterministic unique IDs, complete identity fields,
+  supported kinds, duplicate refusal, low-ordinal refusal, missing identity,
+  attachment-only input, no partial mutation, and replay-order equality.
+- Real plugin tests run both plugin orders and deep-compare every ordinary part
+  before and after injection.
+- SessionStart tests cover in-memory and persisted-history dedupe; workflow
+  tests cover default/custom/disabled skip keywords. There is no compaction
+  reset: history dedupe reads the whole session, so clearing the in-memory
+  flag after compaction is undone by the very next check. Re-injecting context
+  after compaction is a known gap, not a design choice.
+- Existing hook-disable, non-interactive, and Trellis sub-agent exclusion tests
+  remain mandatory.
+- Template collection tests assert the helper ships through both fresh init and
+  `trellis update`; dogfood `.opencode/` copies must match template bytes.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```javascript
+parts[0].text = `${breadcrumb}\n\n${parts[0].text}`
+```
+
+This changes user-authored history and makes machine context visible as part of
+the user's message.
+
+#### Correct
+
+```javascript
+const userPart = findUserTextPart(parts)
+if (promptHasSkipKeyword(userPart?.text ?? "", skipKeyword)) return
+insertSyntheticTextPart(parts, breadcrumb, "workflowState")
+```
+
+This keeps user content unchanged while giving the machine-authored context a
+complete, replay-stable persisted identity.
+
+---
+
 ## Source of truth
 
 `workflow.md` is **the only editable source** for breadcrumb body text. The
@@ -127,7 +228,7 @@ To customize breadcrumb wording, edit the `[workflow-state:STATUS]` block in
 
 The `[workflow-state:STATUS]` blocks are not the only runtime-sensitive
 content in `workflow.md`. Phase headings, step headings, and platform marker
-blocks such as `[codex-inline, Kilo, Antigravity, Windsurf]` are parsed by
+blocks such as `[codex-inline, Kilo, Antigravity, Devin]` are parsed by
 `workflow_phase.py` / `get_context.py` when step-specific instructions are
 loaded.
 
@@ -152,13 +253,13 @@ a new writer requires updating this spec.**
 
 | # | Writer | File:Line | Value | Trigger |
 |---|--------|-----------|-------|---------|
-| 1 | `cmd_create` | `packages/cli/src/templates/trellis/scripts/common/task_store.py:206` | `"planning"` | `task.py create "<title>"` (also auto-sets the session active-task pointer when session identity is available — see R7 in 04-30-workflow-state-commit-gap PRD) |
-| 2 | `cmd_start` | `packages/cli/src/templates/trellis/scripts/task.py:109-111` | `"in_progress"` (gated on prior `"planning"`) | `task.py start <dir>` |
-| 3 | `cmd_archive` | `packages/cli/src/templates/trellis/scripts/common/task_store.py:319-323` | `"completed"` (unconditional flip + archive `mv`) | `task.py archive <dir>` |
+| 1 | `cmd_create` | `packages/cli/src/templates/trellis/scripts/common/task_store.py:206` | `"planning"` | `task.py create "<title>"` (also visibly auto-sets the session active-task pointer when session identity is available; `--no-start` skips pointer movement for backlog batching — see R7 in 04-30-workflow-state-commit-gap PRD) |
+| 2 | `cmd_start` | `packages/cli/src/templates/trellis/scripts/task.py:114-115, 128-129` | `"in_progress"` (gated on prior `"planning"`; both branches in `cmd_start`) | `task.py start <dir>` |
+| 3 | `cmd_archive` | `packages/cli/src/templates/trellis/scripts/common/task_store.py:337` | `"completed"` (unconditional flip + archive `mv`) | `task.py archive <dir>` |
 | 4 | `emptyTaskJson` factory | `packages/cli/src/utils/task-json.ts:54` | `"planning"` (default) | TS callers (init, update) |
-| 5 | `getBootstrapTaskJson` | `packages/cli/src/commands/init.ts:417` | `"in_progress"` (override) | `trellis init` (creator path) |
-| 6 | `getJoinerTaskJson` | `packages/cli/src/commands/init.ts:460` | `"in_progress"` (override) | `trellis init` (joiner path) |
-| 7 | migration-task literal | `packages/cli/src/commands/update.ts:2215-2226` | `"planning"` | `trellis update --migrate` for breaking-change manifest |
+| 5 | `getBootstrapTaskJson` | `packages/cli/src/commands/init.ts:535` | `"in_progress"` (override) | `trellis init` (creator path) |
+| 6 | `getJoinerTaskJson` | `packages/cli/src/commands/init.ts:587` | `"in_progress"` (override) | `trellis init` (joiner path) |
+| 7 | migration-task via `emptyTaskJson` | `packages/cli/src/commands/update.ts:2483-2494` | `"planning"` (override on factory) | `trellis update --migrate` for breaking-change manifest |
 
 **No other writer exists.** No hook script writes `task.json.status` — verified
 by `grep -rn '"status"' .trellis/scripts/`. Linear-sync hook (`linear_sync.py`)
@@ -192,18 +293,21 @@ Which breadcrumbs actually fire in normal flow:
 | Status | Reachability | Notes |
 |--------|--------------|-------|
 | `no_task` | ✅ reachable | Pseudo-status; emitted when `resolve_active_task()` returns no pointer. |
-| `planning` | ✅ reachable | After `cmd_create` (which now auto-sets the session pointer when available) and before `cmd_start`. Pre-R7 (v0.5.0-beta.19 and earlier), `cmd_create` did NOT set the pointer, so the breadcrumb stayed at `no_task` until `cmd_start`. R7 made `planning` actually reachable. |
-| `in_progress` | ✅ reachable | After `cmd_start`, until `cmd_archive`. |
+| `planning` | ✅ reachable | After `cmd_create` (which now auto-sets the session pointer when available) and before `cmd_start`. `planning-inline` is the Codex inline-mode breadcrumb body for the same task status. |
+| `in_progress` | ✅ reachable | After `cmd_start`, until `cmd_archive`. `in_progress-inline` is the Codex inline-mode breadcrumb body for the same task status. |
 | `completed` | ❌ DEAD in normal flow | `cmd_archive` writes `status="completed"` and immediately moves the task dir to `archive/`. The session-pointer cleanup in `clear_task_from_sessions` runs before the move, so the resolver loses the pointer in the same call. The block body in workflow.md is preserved for a future status-transition redesign (e.g. an explicit `in_progress → completed` command) but no current code path produces it. |
 | `stale_<source_type>` | ✅ reachable (rare) | Synthesized when the session pointer references a deleted task directory. Emits the generic body via `build_breadcrumb` because no `stale_*` tag is shipped. |
 
-**Test invariant** (`test/regression.test.ts`): for every step marked
-`[required · once]` in the workflow.md walkthrough body, the corresponding
-phase's `[workflow-state:*]` block must mention it. This is the contract
-that prevents Phase-1.3 / Phase-3.4 style drift from re-occurring. See:
+**Test invariant** (`test/regression.test.ts`): workflow-state blocks must
+preserve the runtime gates that cannot be recovered from model memory:
+`no_task` triages and asks for task-creation consent; planning distinguishes
+lightweight PRD-only tasks from complex tasks requiring `prd.md`, `design.md`,
+and `implement.md`; in-progress keeps the commit step reachable before
+`/trellis:finish-work`. See:
 
 - `test that workflow.md [workflow-state:in_progress] mentions commit (Phase 3.4)`
-- `test that workflow.md [workflow-state:planning] mentions Phase 1.3 jsonl curation`
+- `test that workflow.md [workflow-state:planning] mentions planning artifact gate`
+- `test that workflow.md [workflow-state:no_task] asks for task-creation consent`
 
 ---
 
@@ -231,21 +335,23 @@ rely on categorical breadcrumb invisibility inside sub-agents.
 | Channel | Main session | Hook-inject sub-agent | Pull-prelude sub-agent | Extension-backed sub-agent |
 |---------|:------------:|:---------------------:|:----------------------:|:--------------------------:|
 | `<workflow-state>` per-turn breadcrumb | ✅ | ⚠️ possible host-dependent exposure | ⚠️ possible host-dependent exposure | ⚠️ possible host-dependent exposure |
-| `inject-subagent-context` (`implement.jsonl`/`check.jsonl` injection) | ❌ | ✅ | ❌ | ❌ |
+| `inject-subagent-context` (`implement.jsonl`/`check.jsonl` + task artifact injection) | ❌ | ✅ | ❌ | ❌ |
 | Pull-based prelude (`shared.ts:buildPullBasedPrelude`) | N/A | N/A | ✅ | fallback |
 
 Hook-inject platforms: claude, cursor, codebuddy, droid, kiro (`agentSpawn`), opencode (JS plugin).
 Pull-prelude platforms: codex, gemini, qoder, copilot.
 Extension-backed platforms: pi.
-Hookless: kilo, antigravity, windsurf.
+Hookless: kilo, antigravity, devin.
 
 **Implication**: sub-agent-required guidance must still be propagated through
 `inject-subagent-context` for hook-inject platforms, `buildPullBasedPrelude` for
 pull-prelude platforms, or the Pi extension's prompt builder for
-extension-backed platforms. Breadcrumb text must additionally be safe if a
-sub-agent sees it: main-session dispatch guidance must self-exempt
-`trellis-implement` / `trellis-check` readers so they implement or check
-directly instead of spawning nested Trellis sub-agents.
+extension-backed platforms. All paths must use the same task artifact order:
+jsonl entries -> `prd.md` -> `design.md if present` -> `implement.md if
+present`. Breadcrumb text must additionally be safe if a sub-agent sees it:
+main-session dispatch guidance must self-exempt `trellis-implement` /
+`trellis-check` readers so they implement or check directly instead of spawning
+nested Trellis sub-agents.
 
 ---
 

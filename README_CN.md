@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-<strong>让 AI Agent 真正具备生产力的 Coding Harness</strong><br/>
-<sub>用 Gemini 写前端，Claude Code 写后端，Codex 代码审查，或者交给团队接力开发 —— Trellis 将上下文、规范与标准在所有平台和团队内部之间共享，无需 handoff 就可以接着之前的进度继续开发，而且任何人的最佳实践都能提升整个团队的能力。</sub>
+<strong>开箱即用的 AI 编码工程化框架</strong><br/>
+<sub>AI 写代码很快，但它每次会话都从零开始理解项目，记不住你的规范，也记不住团队级别的需求。Trellis 会把规范、任务、记忆沉淀进仓库，让任意 Coding Agent 都按你的工程标准来实践。</sub>
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@
 | **任务驱动工作流** | PRD、实现上下文、审查上下文与任务状态统一存放于 `.trellis/tasks/`，AI 开发过程保持结构化、可追溯。 |
 | **项目记忆** | `.trellis/workspace/` 中的工作日志（journal）会保留上一次会话的脉络，因此每次新会话都能基于真实上下文开始。 |
 | **团队共享标准** | Spec 随仓库一同版本化，个人总结出的规则与流程可以直接成为整个团队的基础设施。 |
-| **多平台复用** | 同一套 Trellis 结构覆盖 15 个 AI coding 平台，无需为每个工具单独搭建工作流。 |
+| **多平台复用** | 同一套 Trellis 结构覆盖 22 个 AI coding 平台，无需为每个工具单独搭建工作流。 |
 
 ## 前置要求
 
@@ -141,6 +141,14 @@ Trellis 内部运行一个 4 阶段循环，skill 与子代理均由系统自动
 - [GitHub Issues](https://github.com/mindfold-ai/Trellis/issues)
 - [Discord](https://discord.com/invite/tWcCZ3aRHc)
 - [技术博客](https://docs.trytrellis.app/zh/blog)
+
+### 联系我们
+
+<p align="center">
+<img src="assets/wx_link11.jpg" alt="微信群" width="260" />
+&nbsp;&nbsp;&nbsp;&nbsp;
+<img src="assets/feishu-group-qr.jpg" alt="飞书话题群" width="260" />
+</p>
 
 <p align="center">
 <a href="https://github.com/mindfold-ai/Trellis">官方仓库</a> •

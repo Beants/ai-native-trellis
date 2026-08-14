@@ -2,14 +2,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AI_TOOLS, type TemplateContext } from "../types/ai-tools.js";
-import { ensureDir, writeFile } from "../utils/file-writer.js";
 import {
   getCommandTemplates,
   getSkillTemplates,
 } from "../templates/common/index.js";
 import {
   collectSkillTemplates,
-  replacePythonCommandLiterals,
   resolveBundledSkills,
   resolvePlaceholders,
   wrapWithSkillFrontmatter,
@@ -52,9 +50,7 @@ function getDshAgentSkills(): DshSkillFile[] {
     const name = entry.replace(/\.md$/, "");
     skills.push({
       name,
-      content: replacePythonCommandLiterals(
-        readFileSync(path.join(skillsDir, entry), "utf-8"),
-      ),
+      content: readFileSync(path.join(skillsDir, entry), "utf-8"),
     });
   }
   return skills.sort((a, b) => a.name.localeCompare(b.name));
@@ -78,10 +74,9 @@ export function resolveDshSkills(ctx: TemplateContext): DshSkillFile[] {
 }
 
 /**
- * Collect all dsh template files that `trellis update` should track.
- * Shared by both `configureDsh` (init-time write) and
- * `collectPlatformTemplates.dsh` (update-time hash tracking) so the two
- * paths always agree on the exact file set.
+ * The dsh file set — written at init and diffed by `trellis update`.
+ * Configuration is exactly "write these files", so the platform registers
+ * with `fromTemplates(collectDshTemplates)` in configurators/index.ts.
  */
 export function collectDshTemplates(): Map<string, string> {
   const files = new Map<string, string>();
@@ -97,16 +92,4 @@ export function collectDshTemplates(): Map<string, string> {
     files.set(`.dsh/skills/${skill.name}/SKILL.md`, skill.content);
   }
   return files;
-}
-
-/**
- * Configure DeepSeek Harness at init time by writing the same file set
- * enumerated by `collectDshTemplates`.
- */
-export async function configureDsh(cwd: string): Promise<void> {
-  for (const [relPath, content] of collectDshTemplates()) {
-    const absPath = path.join(cwd, relPath);
-    ensureDir(path.dirname(absPath));
-    await writeFile(absPath, content);
-  }
 }

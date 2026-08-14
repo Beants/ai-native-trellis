@@ -28,15 +28,53 @@ vi.mock("node:child_process", () => ({
   }),
 }));
 
+const registryDownload = vi.hoisted(() => ({
+  files: new Map<string, string>(),
+}));
+
+vi.mock("giget", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  return {
+    downloadTemplate: vi.fn(
+      async (_source: string, options: { dir: string }) => {
+        for (const [relativePath, content] of registryDownload.files) {
+          const targetPath = path.join(options.dir, relativePath);
+          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+          fs.writeFileSync(targetPath, content, "utf-8");
+        }
+      },
+    ),
+  };
+});
+
 // === Imports ===
 
 import { init } from "../../src/commands/init.js";
-import { update } from "../../src/commands/update.js";
+import {
+  update,
+  classifyMigrations,
+  executeMigrations,
+} from "../../src/commands/update.js";
 import { VERSION } from "../../src/constants/version.js";
 import { DIR_NAMES, FILE_NAMES, PATHS } from "../../src/constants/paths.js";
 import { computeHash } from "../../src/utils/template-hash.js";
 import { workflowMdTemplate } from "../../src/templates/trellis/index.js";
-import { replacePythonCommandLiterals } from "../../src/configurators/shared.js";
+import {
+  COPILOT_INSTRUCTIONS_BLOCK_END,
+  COPILOT_INSTRUCTIONS_BLOCK_START,
+  COPILOT_INSTRUCTIONS_PATH,
+  getCopilotInstructions,
+} from "../../src/templates/copilot/index.js";
+import {
+  replacePythonCommandLiterals,
+  resolveSkills,
+  resolveSkillsNeutral,
+  resolveAllAsSkillsNeutral,
+  resolveBundledSkills,
+  collectSkillTemplates,
+} from "../../src/configurators/shared.js";
+import { AI_TOOLS } from "../../src/types/ai-tools.js";
 
 // A managed template file that update always handles (Python script)
 const MANAGED_FILE = `${PATHS.SCRIPTS}/get_context.py`;
@@ -140,6 +178,7 @@ describe("update() integration", () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "trellis-update-int-"));
     vi.spyOn(process, "cwd").mockReturnValue(tmpDir);
+    registryDownload.files.clear();
     // eslint-disable-next-line @typescript-eslint/no-empty-function
     const noop = () => {};
     vi.spyOn(console, "log").mockImplementation(noop);
@@ -217,6 +256,156 @@ describe("update() integration", () => {
     // No backup directory created
     const entries = fs.readdirSync(path.join(tmpDir, DIR_NAMES.WORKFLOW));
     expect(entries.filter((e) => e.startsWith(".backup-")).length).toBe(0);
+  });
+
+  it("#1b current OpenCode templates are not classified as deprecated", async () => {
+    const startPath = ".opencode/commands/trellis/start.md";
+    await init({ yes: true, force: true, opencode: true });
+    expect(fs.existsSync(projectFile(startPath))).toBe(true);
+
+    await update({ dryRun: true });
+
+    const output = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(output).not.toContain(`${startPath} (modified, skipped)`);
+  });
+
+  it("[issue-zcode-codex-upgrade] zcode private skills do not trigger legacy Codex backfill", async () => {
+    await init({ yes: true, force: true, zcode: true });
+
+    expect(fs.existsSync(projectFile(".zcode/commands/trellis/start.md"))).toBe(
+      false,
+    );
+    expect(
+      fs.existsSync(projectFile(".zcode/skills/trellis-start/SKILL.md")),
+    ).toBe(false);
+    expect(
+      fs.existsSync(projectFile(".zcode/skills/trellis-check/SKILL.md")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(projectFile(".zcode/agents/trellis-research.md")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(projectFile(".agents/skills/trellis-start/SKILL.md")),
+    ).toBe(false);
+    expect(fs.existsSync(projectFile(".agents/skills"))).toBe(false);
+    expect(
+      fs.existsSync(projectFile(".agents/skills/trellis-continue/SKILL.md")),
+    ).toBe(false);
+
+    await update({});
+
+    const logOutput = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(logOutput).not.toContain("Legacy Codex detected");
+    expect(fs.existsSync(projectFile(".codex"))).toBe(false);
+    expect(
+      fs.existsSync(projectFile(".zcode/skills/trellis-start/SKILL.md")),
+    ).toBe(false);
+    expect(
+      fs.existsSync(projectFile(".zcode/skills/trellis-check/SKILL.md")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(projectFile(".zcode/agents/trellis-research.md")),
+    ).toBe(true);
+    expect(fs.existsSync(projectFile(".agents/skills"))).toBe(false);
+  });
+
+  it("[issue-447] 0.6.8 rename-dir migration moves legacy .pi/skills/ into shared .agents/skills/ even when Codex already installed the shared root", async () => {
+    // Simulate a pre-0.6.8 project: Pi + Codex both installed. Pre-fix Pi
+    // wrote its own Pi-flavored copy under `.pi/skills/` (via resolveSkills,
+    // not resolveSkillsNeutral), while Codex already wrote the shared,
+    // neutral `.agents/skills/` root. Reproduces the #447 repro shape.
+    //
+    // This exercises classifyMigrations()/executeMigrations() directly
+    // (like the existing "rename-dir ownership gate" tests in
+    // update-internals.test.ts) rather than the full update() CLI flow,
+    // because the 0.6.8 manifest only becomes "pending" once the CLI's own
+    // package.json version reaches 0.6.8 — a release-time bump orthogonal to
+    // this bug fix.
+    await init({ yes: true, force: true, pi: true, codex: true });
+
+    // `.agents/skills/` now holds the correct, neutral, current-version
+    // content (written by both Codex and current Pi in current code).
+    const neutralContent = readProjectFile(
+      ".agents/skills/trellis-update-spec/SKILL.md",
+    );
+
+    // Fabricate the pre-fix `.pi/skills/` leftover with Pi-flavored bytes
+    // (old pi.ts used resolveSkills(ctx), not resolveSkillsNeutral(ctx)).
+    const piCtx = AI_TOOLS.pi.templateContext;
+    const legacyPiSkillFiles = collectSkillTemplates(
+      ".pi/skills",
+      resolveSkills(piCtx),
+      resolveBundledSkills(piCtx),
+    );
+
+    const legacyContent = legacyPiSkillFiles.get(
+      ".pi/skills/trellis-update-spec/SKILL.md",
+    );
+    expect(legacyContent).toBeDefined();
+    // Sanity: the Pi-flavored bytes actually differ from the shared neutral
+    // bytes already on disk (otherwise this test wouldn't be exercising the
+    // reported bug at all).
+    expect(legacyContent).not.toBe(neutralContent);
+
+    const hashes = readHashesV2(hashFilePath());
+    for (const [relativePath, content] of legacyPiSkillFiles) {
+      writeProjectFile(relativePath, content);
+      hashes[relativePath] = computeHash(content);
+    }
+    writeHashesV2(hashFilePath(), hashes);
+
+    expect(fs.existsSync(projectFile(".pi/skills/trellis-update-spec"))).toBe(
+      true,
+    );
+    expect(
+      fs.existsSync(projectFile(".agents/skills/trellis-update-spec")),
+    ).toBe(true);
+
+    // Build the current-version templates map for `.agents/skills/` the way
+    // both real writers (Codex, Pi) produce it — mirrors what update()'s
+    // collectTemplateFiles() would assemble for this project.
+    const codexCtx = AI_TOOLS.codex.templateContext;
+    const currentTemplates = new Map<string, string>([
+      ...collectSkillTemplates(
+        ".agents/skills",
+        resolveAllAsSkillsNeutral(codexCtx),
+        resolveBundledSkills(codexCtx),
+      ),
+      ...collectSkillTemplates(
+        ".agents/skills",
+        resolveSkillsNeutral(piCtx),
+        resolveBundledSkills(piCtx),
+      ),
+    ]);
+
+    const migrationItem = {
+      type: "rename-dir" as const,
+      from: ".pi/skills",
+      to: ".agents/skills",
+    };
+    const finalHashes = readHashesV2(hashFilePath());
+    const classified = classifyMigrations(
+      [migrationItem],
+      tmpDir,
+      finalHashes,
+      currentTemplates,
+    );
+
+    // The merged 0.6.8 migration must resolve this automatically — not
+    // punt to the user as an unresolved conflict.
+    expect(classified.conflict).toHaveLength(0);
+    expect(classified.auto).toHaveLength(1);
+
+    await executeMigrations(classified, tmpDir, { force: true, skipAll: false }, currentTemplates);
+
+    // No duplicate/leftover `.pi/skills/` directory should survive.
+    expect(fs.existsSync(projectFile(".pi/skills"))).toBe(false);
+
+    // `.agents/skills/` must end up with the correct, current, neutral
+    // content — not the stale Pi-flavored bytes from the deleted legacy dir.
+    expect(
+      readProjectFile(".agents/skills/trellis-update-spec/SKILL.md"),
+    ).toBe(neutralContent);
   });
 
   it("#2 dry run makes no file changes even when changes exist", async () => {
@@ -372,6 +561,66 @@ describe("update() integration", () => {
     );
     // Tail equals the canonical template (force-applied managed block).
     expect(result.endsWith(templateContent.trimEnd() + "\n")).toBe(true);
+  });
+
+  it("#4e appends Trellis Copilot guidance to existing repo instructions", async () => {
+    await init({ yes: true, force: true, copilot: true });
+
+    const userContent =
+      "# Repo Copilot Instructions\n\nReview app code first.\n";
+    writeProjectFile(COPILOT_INSTRUCTIONS_PATH, userContent);
+
+    const hashFile = hashFilePath();
+    const hashes = removeHashEntry(
+      readHashesV2(hashFile),
+      COPILOT_INSTRUCTIONS_PATH,
+    ) as Record<string, string>;
+    writeHashesV2(hashFile, hashes);
+
+    await update({});
+
+    const result = readProjectFile(COPILOT_INSTRUCTIONS_PATH);
+    expect(result).toContain("# Repo Copilot Instructions");
+    expect(result).toContain("Review app code first.");
+    expect(result).toContain(COPILOT_INSTRUCTIONS_BLOCK_START);
+    expect(result).toContain(COPILOT_INSTRUCTIONS_BLOCK_END);
+    expect(result).toContain("Trellis-generated runtime");
+    expect(result.indexOf("# Repo Copilot Instructions")).toBeLessThan(
+      result.indexOf(COPILOT_INSTRUCTIONS_BLOCK_START),
+    );
+    expect(readHashesV2(hashFile)[COPILOT_INSTRUCTIONS_PATH]).toBe(
+      computeHash(result),
+    );
+  });
+
+  it("#4f refreshes only the Trellis Copilot guidance block", async () => {
+    await init({ yes: true, force: true, copilot: true });
+
+    const oldBlock = getCopilotInstructions().replace(
+      "Group duplicate root-cause findings into one comment",
+      "Leave duplicate comments for every occurrence",
+    );
+    const existingContent = `# Repo Copilot Instructions\n\n${oldBlock}\n\n## Local Notes\n\nKeep this.\n`;
+    writeProjectFile(COPILOT_INSTRUCTIONS_PATH, existingContent);
+
+    const hashFile = hashFilePath();
+    const hashes = readHashesV2(hashFile);
+    hashes[COPILOT_INSTRUCTIONS_PATH] = computeHash(existingContent);
+    writeHashesV2(hashFile, hashes);
+
+    await update({});
+
+    const result = readProjectFile(COPILOT_INSTRUCTIONS_PATH);
+    expect(result).toContain("# Repo Copilot Instructions");
+    expect(result).toContain("## Local Notes");
+    expect(result).toContain("Keep this.");
+    expect(result).toContain(
+      "Group duplicate root-cause findings into one comment",
+    );
+    expect(result).not.toContain("Leave duplicate comments");
+    expect(readHashesV2(hashFile)[COPILOT_INSTRUCTIONS_PATH]).toBe(
+      computeHash(result),
+    );
   });
 
   it("#5 force overwrites user-modified files", async () => {
@@ -565,11 +814,9 @@ describe("update() integration", () => {
     expect(readProjectFile(PATHS.WORKFLOW_GUIDE_FILE)).toBe(expectedWorkflow);
     expect(readProjectFile(MANAGED_FILE)).toBe(expectedGetContext);
     expect(readProjectFile(PATHS.WORKFLOW_GUIDE_FILE)).toContain(
-      "[codex-inline, Kilo, Antigravity, Windsurf]",
+      "[codex-inline, Kilo, Antigravity, Devin]",
     );
-    expect(readProjectFile(PATHS.WORKFLOW_GUIDE_FILE)).not.toContain(
-      "[Codex]",
-    );
+    expect(readProjectFile(PATHS.WORKFLOW_GUIDE_FILE)).not.toContain("[Codex]");
 
     // Version-specific additive config sections still apply to a user-modified
     // config.yaml, while preserving the local content around the append.
@@ -582,9 +829,7 @@ describe("update() integration", () => {
 
     // User-modified template files are skipped under skipAll and their hashes
     // are not rewritten to bless the local modification as a template.
-    expect(readProjectFile(userModifiedScript)).toBe(
-      userModifiedScriptContent,
-    );
+    expect(readProjectFile(userModifiedScript)).toBe(userModifiedScriptContent);
     const hashes = readHashesV2(hashFilePath());
     expect(hashes[PATHS.WORKFLOW_GUIDE_FILE]).toBe(
       computeHash(expectedWorkflow),
@@ -624,6 +869,131 @@ describe("update() integration", () => {
     expect(fs.existsSync(specDir)).toBe(false);
   });
 
+  it("#14b registry-backed pristine spec is refreshed by update", async () => {
+    await setupProject();
+
+    const specFile = `${PATHS.SPEC}/index.md`;
+    writeProjectFile(specFile, "# remote spec v1\n");
+    writeProjectFile(
+      `${DIR_NAMES.WORKFLOW}/config.yaml`,
+      `${readProjectFile(`${DIR_NAMES.WORKFLOW}/config.yaml`)}\nregistry:\n  spec:\n    source: gitlab:local/registry/spec\n`,
+    );
+    const hashes = readHashesV2(hashFilePath());
+    hashes[specFile] = computeHash("# remote spec v1\n");
+    writeHashesV2(hashFilePath(), hashes);
+
+    registryDownload.files.set("index.md", "# remote spec v2\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes("registry.npmjs.org")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ version: VERSION }),
+          });
+        }
+        return Promise.resolve({ status: 404, ok: false });
+      }),
+    );
+
+    await update({ force: true });
+
+    expect(readProjectFile(specFile)).toBe("# remote spec v2\n");
+    expect(readHashesV2(hashFilePath())[specFile]).toBe(
+      computeHash("# remote spec v2\n"),
+    );
+    expect(readProjectFile(`${DIR_NAMES.WORKFLOW}/config.yaml`)).toContain(
+      "source: gitlab:local/registry/spec",
+    );
+  });
+
+  it("#14c registry-backed user-modified spec is preserved under skipAll", async () => {
+    await setupProject();
+
+    const specFile = `${PATHS.SPEC}/index.md`;
+    writeProjectFile(specFile, "# local edits\n");
+    writeProjectFile(
+      `${DIR_NAMES.WORKFLOW}/config.yaml`,
+      `${readProjectFile(`${DIR_NAMES.WORKFLOW}/config.yaml`)}\nregistry:\n  spec:\n    source: gitlab:local/registry/spec\n`,
+    );
+    const hashes = readHashesV2(hashFilePath());
+    hashes[specFile] = computeHash("# remote spec v1\n");
+    writeHashesV2(hashFilePath(), hashes);
+
+    registryDownload.files.set("index.md", "# remote spec v2\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes("registry.npmjs.org")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ version: VERSION }),
+          });
+        }
+        return Promise.resolve({ status: 404, ok: false });
+      }),
+    );
+
+    await update({ skipAll: true });
+
+    expect(readProjectFile(specFile)).toBe("# local edits\n");
+    expect(readHashesV2(hashFilePath())[specFile]).toBe(
+      computeHash("# remote spec v1\n"),
+    );
+  });
+
+  it("#14d registry-backed marketplace template spec is refreshed by update", async () => {
+    await setupProject();
+
+    const specFile = `${PATHS.SPEC}/index.md`;
+    writeProjectFile(specFile, "# golang spec v1\n");
+    writeProjectFile(
+      `${DIR_NAMES.WORKFLOW}/config.yaml`,
+      `${readProjectFile(`${DIR_NAMES.WORKFLOW}/config.yaml`)}\nregistry:\n  spec:\n    source: gitlab:local/registry/marketplace\n    template: golang-spec\n`,
+    );
+    const hashes = readHashesV2(hashFilePath());
+    hashes[specFile] = computeHash("# golang spec v1\n");
+    writeHashesV2(hashFilePath(), hashes);
+
+    registryDownload.files.set("index.md", "# golang spec v2\n");
+    const index = JSON.stringify({
+      version: 1,
+      templates: [
+        {
+          id: "golang-spec",
+          type: "spec",
+          name: "Golang",
+          path: "backend",
+        },
+      ],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes("registry.npmjs.org")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ version: VERSION }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          text: () => Promise.resolve(index),
+        });
+      }),
+    );
+
+    await update({ force: true });
+
+    expect(readProjectFile(specFile)).toBe("# golang spec v2\n");
+    expect(readHashesV2(hashFilePath())[specFile]).toBe(
+      computeHash("# golang spec v2\n"),
+    );
+  });
+
   it("#15 truly new file (no stored hash) is still added", async () => {
     await setupProject();
 
@@ -648,6 +1018,31 @@ describe("update() integration", () => {
 
     // File SHOULD be created (no hash = truly new)
     expect(fs.existsSync(targetPath)).toBe(true);
+  });
+
+  it("#15a backfills .gitattributes journal merge=union rule when missing (#415)", async () => {
+    await setupProject();
+
+    const gitattributesPath = path.join(tmpDir, ".gitattributes");
+    fs.rmSync(gitattributesPath, { force: true });
+
+    await update({ force: true });
+
+    const content = fs.readFileSync(gitattributesPath, "utf-8");
+    expect(content).toContain(".trellis/workspace/*/journal-*.md merge=union");
+  });
+
+  it("#15b does not duplicate an existing user journal merge=union rule (#415)", async () => {
+    await setupProject();
+
+    const gitattributesPath = path.join(tmpDir, ".gitattributes");
+    const userContent =
+      "# my own rules\n*.png binary\n.trellis/workspace/*/journal-*.md merge=union\n";
+    fs.writeFileSync(gitattributesPath, userContent);
+
+    await update({ force: true });
+
+    expect(fs.readFileSync(gitattributesPath, "utf-8")).toBe(userContent);
   });
 
   it("#16 config.yaml update.skip prevents file from being updated", async () => {
@@ -838,6 +1233,56 @@ describe("update() integration", () => {
     ) as Record<string, unknown>;
     expect(updatedSettings.statusLine).toEqual(statusLineConfig);
     expect(updatedSettings.hooks).toBeDefined();
+  });
+
+  it("#22a does not install statusline on update for opted-out projects", async () => {
+    await init({ yes: true, force: true, claude: true });
+
+    const statusLinePath = path.join(
+      tmpDir,
+      ".claude",
+      "hooks",
+      "statusline.py",
+    );
+    expect(fs.existsSync(statusLinePath)).toBe(false);
+
+    await update({ force: true });
+
+    // statusline.py must NOT enter the template walk as a `newFiles` install
+    expect(fs.existsSync(statusLinePath)).toBe(false);
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, ".claude", "settings.json"), "utf-8"),
+    ) as Record<string, unknown>;
+    expect(settings).not.toHaveProperty("statusLine");
+  });
+
+  it("#22b preserves a --with-statusline install across update", async () => {
+    await init({ yes: true, force: true, claude: true, withStatusline: true });
+
+    const settingsPath = path.join(tmpDir, ".claude", "settings.json");
+    const statusLinePath = path.join(
+      tmpDir,
+      ".claude",
+      "hooks",
+      "statusline.py",
+    );
+
+    expect(fs.existsSync(statusLinePath)).toBe(true);
+    const hookContentBefore = fs.readFileSync(statusLinePath, "utf-8");
+    const settingsBefore = fs.readFileSync(settingsPath, "utf-8");
+    expect(
+      (JSON.parse(settingsBefore) as Record<string, unknown>).statusLine,
+    ).toBeDefined();
+
+    await update({ force: true });
+
+    expect(fs.existsSync(statusLinePath)).toBe(true);
+    expect(fs.readFileSync(statusLinePath, "utf-8")).toBe(hookContentBefore);
+    // Byte-identical, not just deep-equal: init's injectStatusLine must
+    // produce exactly what preserveExistingClaudeStatusLine re-derives
+    // (statusLine appended last). Any drift — even key order — makes update
+    // flag a phantom settings.json change on every fresh opted-in project.
+    expect(fs.readFileSync(settingsPath, "utf-8")).toBe(settingsBefore);
   });
 
   // --- Breaking-change migration gate (v0.5.0-beta.0+) ---
@@ -1056,8 +1501,13 @@ describe("update() integration", () => {
 
     const updated = fs.readFileSync(workflowPath, "utf-8");
     expect(updated).toBe(replacePythonCommandLiterals(workflowMdTemplate));
-    expect(updated).toContain("[codex-sub-agent]");
-    expect(updated).toContain("[codex-inline, Kilo, Antigravity, Windsurf]");
+    expect(updated).toContain(
+      "[Gemini, Qoder, Copilot, Reasonix, Trae, Grok, Kimi Code]",
+    );
+    expect(updated).toContain(
+      "[/Claude Code, Cursor, OpenCode, codex-sub-agent, CodeBuddy, Droid, Pi, ZCode, Snow, Oh My Pi]",
+    );
+    expect(updated).toContain("[codex-inline, Kilo, Antigravity, Devin]");
     expect(updated).not.toContain("[Codex]");
     expect(updated).not.toContain("[Kilo, Antigravity, Windsurf]");
     expect(updated).not.toContain("legacy body");
