@@ -35,6 +35,7 @@ import {
   wrapWithCommandFrontmatter,
   replacePythonCommandLiterals,
 } from "../../src/configurators/shared.js";
+import { resolveDshSkills } from "../../src/configurators/dsh.js";
 
 const BUNDLED_SKILL_NAME = "trellis-meta";
 const BUNDLED_REFERENCE = path.join(
@@ -154,6 +155,12 @@ describe("getConfiguredPlatforms", () => {
     fs.mkdirSync(path.join(tmpDir, ".pi"));
     const result = getConfiguredPlatforms(tmpDir);
     expect(result.has("pi")).toBe(true);
+  });
+
+  it("detects .dsh directory as dsh", () => {
+    fs.mkdirSync(path.join(tmpDir, ".dsh"));
+    const result = getConfiguredPlatforms(tmpDir);
+    expect(result.has("dsh")).toBe(true);
   });
 
   it("detects multiple platforms simultaneously", () => {
@@ -331,6 +338,54 @@ describe("configurePlatform", () => {
     expect(fs.readFileSync(configPath, "utf-8")).toBe(
       replacePythonCommandLiterals(config.content),
     );
+  });
+
+  it("configurePlatform('dsh') creates .dsh/skills with every Trellis skill", async () => {
+    await configurePlatform("dsh", tmpDir);
+
+    const skillsRoot = path.join(tmpDir, ".dsh", "skills");
+    expect(fs.existsSync(skillsRoot)).toBe(true);
+
+    // DSH has no hook system and no file-based commands: every common
+    // command (start, continue, finish-work) AND every workflow skill is
+    // shipped as a model-invocable skill under `.dsh/skills/`, plus the
+    // bundled trellis-meta skill and the DSH-adapted agent dispatch skills.
+    const expected = resolveDshSkills(AI_TOOLS.dsh.templateContext);
+    const actualNames = fs
+      .readdirSync(skillsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+
+    expect(actualNames).toEqual(
+      [
+        ...expected.map((s) => s.name),
+        BUNDLED_SKILL_NAME,
+        "trellis-agent-implement",
+        "trellis-agent-check",
+        "trellis-agent-research",
+      ].sort(),
+    );
+
+    for (const skill of expected) {
+      const skillPath = path.join(skillsRoot, skill.name, "SKILL.md");
+      expect(fs.existsSync(skillPath)).toBe(true);
+      expect(fs.readFileSync(skillPath, "utf-8")).toBe(skill.content);
+    }
+
+    // No session-start hook on DSH → trellis-start must exist as a skill.
+    expect(
+      fs.existsSync(path.join(skillsRoot, "trellis-start", "SKILL.md")),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(skillsRoot, BUNDLED_REFERENCE))).toBe(true);
+
+    // Agent dispatch skills teach the main agent the `subagent` prompt.
+    const implement = fs.readFileSync(
+      path.join(skillsRoot, "trellis-agent-implement", "SKILL.md"),
+      "utf-8",
+    );
+    expect(implement).toContain("subagent");
+    expect(implement).toContain("Active task: <task-path>");
   });
 
   it("configurePlatform('codex') resolves PYTHON_CMD in hooks.json", async () => {

@@ -21,7 +21,8 @@ export type AITool =
   | "codebuddy"
   | "copilot"
   | "droid"
-  | "pi";
+  | "pi"
+  | "dsh";
 
 /**
  * Template directory categories
@@ -41,7 +42,8 @@ export type TemplateDir =
   | "codebuddy"
   | "copilot"
   | "droid"
-  | "pi";
+  | "pi"
+  | "dsh";
 
 /**
  * CLI flag names for platform selection (e.g., --claude, --cursor, --kilo, --kiro, --gemini, --antigravity)
@@ -61,7 +63,8 @@ export type CliFlag =
   | "codebuddy"
   | "copilot"
   | "droid"
-  | "pi";
+  | "pi"
+  | "dsh";
 
 /**
  * Template context for placeholder resolution.
@@ -365,6 +368,22 @@ export const AI_TOOLS: Record<AITool, AIToolConfig> = {
       agentCapable: true,
       hasHooks: true,
       cliFlag: "pi",
+    },
+  },
+  dsh: {
+    name: "DeepSeek Harness (dsh)",
+    templateDirs: ["common", "dsh"],
+    configDir: ".dsh",
+    cliFlag: "dsh",
+    defaultChecked: false,
+    hasPythonHooks: false,
+    templateContext: {
+      cmdRefPrefix: "/trellis:",
+      executorAI: "Bash scripts or tool calls",
+      userActionLabel: "Slash commands",
+      agentCapable: true,
+      hasHooks: false,
+      cliFlag: "dsh",
     },
   },
 };
