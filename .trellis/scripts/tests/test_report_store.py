@@ -234,6 +234,19 @@ class TestRecordCheck:
         report = load_report(task_dir)
         assert report["fixEvents"] == []
 
+    def test_review_replay_does_not_duplicate_event(self, repo):
+        task_dir = make_task(repo)
+        cmd_record_check(check_args(review="failed", issues=2))
+        cmd_record_check(check_args(review="failed", issues=2))  # identical replay
+        report = load_report(task_dir)
+        assert len(report["fixEvents"]) == 1
+
+        # A different issue count is a new review invocation -> new event.
+        cmd_record_check(check_args(review="failed", issues=5))
+        report = load_report(task_dir)
+        assert len(report["fixEvents"]) == 2
+        assert "issues_found=5" in report["fixEvents"][1]["detail"]
+
     def test_extra_mirrors_meta_flags(self, repo):
         task_dir = make_task(repo)
         cmd_record_check(check_args(round=True, teacher=True))
@@ -252,6 +265,25 @@ class TestRecordCheck:
         assert report["taskNo"] == TASK_DIR_NAME
         assert report["taskStartTime"] == "2026-08-16T09:00:00+08:00"
         assert report["testStats"]["totalCases"] == 1
+
+    def test_corrupt_report_rebuilt_with_warning(self, repo, capsys):
+        task_dir = make_task(repo)
+        (task_dir / "report.json").write_text("{not valid json", encoding="utf-8")
+        assert cmd_record_check(check_args(passed=2, failed=0, scope="full", suite="unit")) == 0
+
+        report = load_report(task_dir)
+        assert report["schemaVersion"] == 1
+        assert report["taskNo"] == TASK_DIR_NAME
+        assert report["fixEvents"] == []
+        assert report["testStats"]["totalCases"] == 2
+        assert "not valid JSON" in capsys.readouterr().err
+
+    def test_missing_developer_reporter_null(self, repo):
+        (repo / ".trellis" / ".developer").unlink()
+        task_dir = make_task(repo)
+        assert task_mod.cmd_start(argparse.Namespace(dir=TASK_DIR_NAME)) == 0
+        report = load_report(task_dir)
+        assert report["reporter"] is None
 
 
 # =============================================================================

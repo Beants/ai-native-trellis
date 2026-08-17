@@ -171,6 +171,10 @@ def cmd_finish(args: argparse.Namespace) -> int:
     if task_json_path.is_file():
         data = read_json(task_json_path)
         if data:
+            # taskEndTime here is transient: it records when work stopped,
+            # but the task can be re-activated via `task.py start` — the
+            # stale value lingers until archive normalizes it to
+            # completedAtIso (see report_store.finalize_report).
             finalize_report(task_json_path.parent, repo_root, data, end_time=iso_now())
         run_task_hooks("after_finish", task_json_path, repo_root)
     return 0

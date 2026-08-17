@@ -17,7 +17,7 @@ Schema v1 (docs contract — projection layer, no network upload):
       "reporter": "<.trellis/.developer name>",
       "taskDescription": "<task.json title>",
       "taskStartTime": "<task.json startedAt>",
-      "taskEndTime": "<completedAtIso or null>",
+      "taskEndTime": "<completedAtIso or null>",  # transient: see finalize_report
       "testStats": {"totalCases": int|null, "bySuite": {...}, "runs": [...]},
       "fixEvents": [{"ts", "kind", "detail", "fixer"}],
       "extra": {fixRounds, fuseCount, review, teacherConsultations}
@@ -164,6 +164,15 @@ def build_extra(meta: dict) -> dict:
 
 def _load(report_path: Path) -> dict:
     data = read_json(report_path)
+    if report_path.is_file() and data is None:
+        # Exists but unparsable (hand-edited, truncated write, ...). Warn so
+        # the silent skeleton rebuild is at least observable — the rebuild
+        # drops accumulated fixEvents history.
+        print(
+            f"[WARN] {report_path} is not valid JSON; rebuilding from skeleton "
+            "(existing fixEvents history is lost).",
+            file=sys.stderr,
+        )
     if not isinstance(data, dict):
         return _skeleton()
     # Rebuild in skeleton key order so the file layout stays stable while
@@ -263,12 +272,25 @@ def refresh_report_on_check(
         if review_recorded:
             review = meta.get("review")
             if isinstance(review, dict) and (review.get("issues_found") or 0) > 0:
-                report["fixEvents"].append({
-                    "ts": iso_now(),
-                    "kind": FIX_KIND_REVIEW_ISSUE,
-                    "detail": f"review issues_found={review.get('issues_found')}",
-                    "fixer": developer,
-                })
+                detail = f"review issues_found={review.get('issues_found')}"
+                # Dedup against the latest review_issue event: re-running the
+                # same `record-check --review failed --issues N` must not
+                # append a duplicate (external counters would over-count).
+                # Identical detail => same review invocation replayed; skip.
+                last_review = next(
+                    (
+                        e for e in reversed(report["fixEvents"])
+                        if isinstance(e, dict) and e.get("kind") == FIX_KIND_REVIEW_ISSUE
+                    ),
+                    None,
+                )
+                if not (isinstance(last_review, dict) and last_review.get("detail") == detail):
+                    report["fixEvents"].append({
+                        "ts": iso_now(),
+                        "kind": FIX_KIND_REVIEW_ISSUE,
+                        "detail": detail,
+                        "fixer": developer,
+                    })
 
         report["testStats"] = build_test_stats(meta)
         report["extra"] = build_extra(meta)
@@ -288,6 +310,14 @@ def finalize_report(
 
     ``end_time=None`` means "leave taskEndTime untouched" — the aborted
     archive path passes None so taskEndTime stays null.
+
+    Transient semantics of taskEndTime: ``task.py finish`` records the
+    moment work stopped, but a task can be re-activated later via
+    ``task.py start`` — in that window taskEndTime still carries the old
+    finish timestamp. It is only normalized when archive completes the
+    task, overwriting it with completedAtIso (same-source). Consumers
+    should treat a non-null taskEndTime on a non-completed task as
+    informational, not final.
     """
     try:
         report_path = task_dir / FILE_REPORT_JSON
