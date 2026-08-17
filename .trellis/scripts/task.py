@@ -45,6 +45,7 @@ from common.active_task import (
     set_active_task,
 )
 from common.io import read_json, write_json, iso_now
+from common.report_store import ensure_report_started, finalize_report
 from common.task_utils import resolve_task_dir, run_task_hooks
 from common.tasks import iter_active_tasks, children_progress
 
@@ -120,6 +121,8 @@ def cmd_start(args: argparse.Namespace) -> int:
                     data["startedAt"] = iso_now()
                 if write_json(task_json_path, data):
                     print(colored("✓ Status: planning → in_progress (degraded)", Colors.GREEN))
+            if data:
+                ensure_report_started(full_path, repo_root, data)
             run_task_hooks("after_start", task_json_path, repo_root)
         return 0
 
@@ -136,6 +139,8 @@ def cmd_start(args: argparse.Namespace) -> int:
                     data["startedAt"] = iso_now()
                 if write_json(task_json_path, data):
                     print(colored("✓ Status: planning → in_progress", Colors.GREEN))
+            if data:
+                ensure_report_started(full_path, repo_root, data)
 
         print()
         print(colored("The hook will now inject context from this task's jsonl files.", Colors.BLUE))
@@ -164,6 +169,9 @@ def cmd_finish(args: argparse.Namespace) -> int:
     print(f"Source: {active.source}")
 
     if task_json_path.is_file():
+        data = read_json(task_json_path)
+        if data:
+            finalize_report(task_json_path.parent, repo_root, data, end_time=iso_now())
         run_task_hooks("after_finish", task_json_path, repo_root)
     return 0
 

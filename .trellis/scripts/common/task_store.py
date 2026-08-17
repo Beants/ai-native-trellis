@@ -43,6 +43,7 @@ from .paths import (
     get_repo_root,
     get_tasks_dir,
 )
+from .report_store import finalize_report, refresh_report_on_check
 from .safe_commit import (
     print_gitignore_warning,
     safe_archive_paths_to_add,
@@ -485,6 +486,11 @@ def cmd_archive(args: argparse.Namespace) -> int:
                 data["completedAtIso"] = iso_now()
             write_json(task_json_path, data)
 
+            # External report projection: completed -> taskEndTime mirrors
+            # completedAtIso; aborted leaves it null (dashboard decides).
+            report_end = data.get("completedAtIso") if data.get("status") == "completed" else None
+            finalize_report(task_dir, repo_root, data, end_time=report_end)
+
             # Handle subtask relationships on archive.
             # Keep this task in its parent's children list so progress
             # counters (children_progress) stay consistent — children
@@ -730,6 +736,15 @@ def cmd_record_check(args: argparse.Namespace) -> int:
     if not write_json(task_json, data):
         print(colored("Error: Failed to write task.json", Colors.RED), file=sys.stderr)
         return 1
+
+    # External report projection: refresh testStats/extra and append fixEvents.
+    refresh_report_on_check(
+        target_dir,
+        repo_root,
+        data,
+        new_check=record if has_counts else None,
+        review_recorded=bool(args.review),
+    )
 
     print(
         colored(f"✓ Quality records updated: {target_dir.name}", Colors.GREEN),

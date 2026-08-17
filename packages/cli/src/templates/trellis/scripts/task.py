@@ -15,6 +15,8 @@ Usage:
     python3 task.py set-base-branch <dir> <branch>  # Set PR target branch
     python3 task.py set-scope <dir> <scope>     # Set scope for PR title
     python3 task.py archive <task-dir>          # Archive completed task
+    python3 task.py archive <task-dir> --status aborted --reason <enum>  # Archive aborted task
+    python3 task.py record-check <dir> [--passed N --failed N --skipped N] [--scope full|incremental] [--suite unit|integration|e2e|contract|lint|typecheck] [--runner <text>] [--target <path>] [--round] [--fuse] [--review passed|failed --issues N] [--teacher]
     python3 task.py list                        # List active tasks
     python3 task.py list-archive [month]        # List archived tasks
     python3 task.py add-subtask <parent-dir> <child-dir>     # Link child to parent
@@ -42,7 +44,8 @@ from common.active_task import (
     resolve_context_key,
     set_active_task,
 )
-from common.io import read_json, write_json
+from common.io import read_json, write_json, iso_now
+from common.report_store import ensure_report_started, finalize_report
 from common.task_utils import resolve_task_dir, run_task_hooks
 from common.tasks import iter_active_tasks, children_progress
 
@@ -55,6 +58,7 @@ from common.task_store import (
     cmd_set_scope,
     cmd_add_subtask,
     cmd_remove_subtask,
+    cmd_record_check,
 )
 from common.task_context import (
     cmd_add_context,
@@ -113,8 +117,12 @@ def cmd_start(args: argparse.Namespace) -> int:
             data = read_json(task_json_path)
             if data and data.get("status") == "planning":
                 data["status"] = "in_progress"
+                if not data.get("startedAt"):
+                    data["startedAt"] = iso_now()
                 if write_json(task_json_path, data):
                     print(colored("✓ Status: planning → in_progress (degraded)", Colors.GREEN))
+            if data:
+                ensure_report_started(full_path, repo_root, data)
             run_task_hooks("after_start", task_json_path, repo_root)
         return 0
 
@@ -127,8 +135,12 @@ def cmd_start(args: argparse.Namespace) -> int:
             data = read_json(task_json_path)
             if data and data.get("status") == "planning":
                 data["status"] = "in_progress"
+                if not data.get("startedAt"):
+                    data["startedAt"] = iso_now()
                 if write_json(task_json_path, data):
                     print(colored("✓ Status: planning → in_progress", Colors.GREEN))
+            if data:
+                ensure_report_started(full_path, repo_root, data)
 
         print()
         print(colored("The hook will now inject context from this task's jsonl files.", Colors.BLUE))
@@ -157,6 +169,9 @@ def cmd_finish(args: argparse.Namespace) -> int:
     print(f"Source: {active.source}")
 
     if task_json_path.is_file():
+        data = read_json(task_json_path)
+        if data:
+            finalize_report(task_json_path.parent, repo_root, data, end_time=iso_now())
         run_task_hooks("after_finish", task_json_path, repo_root)
     return 0
 
@@ -318,6 +333,8 @@ Usage:
   python3 task.py set-base-branch <dir> <branch>     Set PR target branch
   python3 task.py set-scope <dir> <scope>            Set scope for PR title
   python3 task.py archive <task-dir>                 Archive completed task
+  python3 task.py archive <task-dir> --status aborted --reason <enum>  Archive aborted task
+  python3 task.py record-check <dir> [quality flags] Record quality-check results to task meta (appends quality_checks[])
   python3 task.py add-subtask <parent> <child>       Link child task to parent
   python3 task.py remove-subtask <parent> <child>    Unlink child from parent
   python3 task.py list [--mine] [--status <status>]  List tasks
@@ -340,6 +357,8 @@ Examples:
   python3 task.py current --source
   python3 task.py finish
   python3 task.py archive add-login
+  python3 task.py archive add-login --status aborted --reason fuse_exhausted
+  python3 task.py record-check <dir> --passed 10 --failed 0 --skipped 1 --scope incremental --suite unit --runner pytest --target packages/cli/test --round --teacher
   python3 task.py add-subtask parent-task child-task  # Link existing tasks
   python3 task.py remove-subtask parent-task child-task
   python3 task.py list                               # List all active tasks
@@ -451,6 +470,76 @@ def main() -> int:
     p_archive = subparsers.add_parser("archive", help="Archive task")
     p_archive.add_argument("name", help="Task directory or name")
     p_archive.add_argument("--no-commit", action="store_true", help="Skip auto git commit after archive")
+    p_archive.add_argument(
+        "--status",
+        choices=["completed", "aborted"],
+        default="completed",
+        help="Final status on archive (default: completed)",
+    )
+    p_archive.add_argument(
+        "--reason",
+        choices=["fuse_exhausted", "rollback_gave_up", "other"],
+        default=None,
+        help="Abort reason (required with --status aborted)",
+    )
+
+    # record-check (telemetry quality records)
+    p_record = subparsers.add_parser(
+        "record-check", help="Record quality-check results to task meta"
+    )
+    p_record.add_argument("dir", help="Task directory")
+    p_record.add_argument("--passed", type=int, default=None, help="Tests passed count")
+    p_record.add_argument("--failed", type=int, default=None, help="Tests failed count")
+    p_record.add_argument("--skipped", type=int, default=None, help="Tests skipped count")
+    p_record.add_argument(
+        "--scope",
+        choices=["full", "incremental"],
+        default="incremental",
+        help="Test-run scope: full=full regression | incremental=only changed-related (default: incremental)",
+    )
+    p_record.add_argument(
+        "--suite",
+        choices=["unit", "integration", "e2e", "contract", "lint", "typecheck"],
+        default="unit",
+        help="Test suite type (default: unit)",
+    )
+    p_record.add_argument(
+        "--runner",
+        default=None,
+        help="Test runner, e.g. pytest / vitest / playwright / pnpm typecheck (omitted if unset)",
+    )
+    p_record.add_argument(
+        "--target",
+        default=None,
+        help="Incremental run scope, e.g. packages/cli/test (suggested when scope=incremental; omitted if unset)",
+    )
+    p_record.add_argument(
+        "--round",
+        action="store_true",
+        help="Increment fix_rounds (quality-check -> re-fix loop)",
+    )
+    p_record.add_argument(
+        "--fuse",
+        action="store_true",
+        help="Set fuse_count to current fix_rounds (circuit breaker tripped)",
+    )
+    p_record.add_argument(
+        "--review",
+        choices=["passed", "failed"],
+        default=None,
+        help="Record independent review result",
+    )
+    p_record.add_argument(
+        "--issues",
+        type=int,
+        default=None,
+        help="Issues found during review (use with --review)",
+    )
+    p_record.add_argument(
+        "--teacher",
+        action="store_true",
+        help="Increment teacher_consultations count",
+    )
 
     # list
     p_list = subparsers.add_parser("list", help="List tasks")
@@ -493,6 +582,7 @@ def main() -> int:
         "remove-subtask": cmd_remove_subtask,
         "list": cmd_list,
         "list-archive": cmd_list_archive,
+        "record-check": cmd_record_check,
     }
 
     if args.command in commands:
